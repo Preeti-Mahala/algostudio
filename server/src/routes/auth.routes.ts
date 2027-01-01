@@ -29,97 +29,112 @@ authRouter.get('/providers', (_req: Request, res: Response) => {
 });
 
 // POST /api/auth/register — create a real user account
-authRouter.post('/register', (req: Request, res: Response) => {
-  const { name, email, password } = req.body ?? {};
+authRouter.post('/register', async (req: Request, res: Response) => {
+  try {
+    const { name, email, password } = req.body ?? {};
 
-  if (typeof name !== 'string' || name.trim().length < 2) {
-    res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
-    return;
-  }
+    if (typeof name !== 'string' || name.trim().length < 2) {
+      res.status(400).json({ error: 'Please enter your full name (at least 2 characters).' });
+      return;
+    }
 
-  if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
-    res.status(400).json({ error: 'Please enter a valid email address.' });
-    return;
-  }
+    if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
 
-  if (typeof password !== 'string' || password.length < 6) {
-    res.status(400).json({ error: 'Password must be at least 6 characters long.' });
-    return;
-  }
+    if (typeof password !== 'string' || password.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+      return;
+    }
 
-  const normalized = normalizeEmail(email);
-  const existing = findUserByEmail(normalized);
-  if (existing) {
-    res.status(409).json({
-      error: 'An account with this email already exists. Please sign in instead.',
+    const normalized = normalizeEmail(email);
+    const existing = await findUserByEmail(normalized);
+    if (existing) {
+      res.status(409).json({
+        error: 'An account with this email already exists. Please sign in instead.',
+      });
+      return;
+    }
+
+    const passwordHash = hashPassword(password);
+    const user = await createUser({
+      name: name.trim(),
+      email: normalized,
+      passwordHash,
+      provider: 'email',
     });
-    return;
+
+    const token = signToken(user);
+    res.status(201).json({ token, user: toPublicUser(user) });
+  } catch (err) {
+    console.error('[Auth Register Error]', err);
+    res.status(500).json({ error: 'Could not create account. Please try again.' });
   }
-
-  const passwordHash = hashPassword(password);
-  const user = createUser({
-    name: name.trim(),
-    email: normalized,
-    passwordHash,
-    provider: 'email',
-  });
-
-  const token = signToken(user);
-  res.status(201).json({ token, user: toPublicUser(user) });
 });
 
 // POST /api/auth/login — verify credentials and issue JWT
-authRouter.post('/login', (req: Request, res: Response) => {
-  const { email, password } = req.body ?? {};
+authRouter.post('/login', async (req: Request, res: Response) => {
+  try {
+    const { email, password } = req.body ?? {};
 
-  if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
-    res.status(400).json({ error: 'Please enter a valid email address.' });
-    return;
+    if (typeof email !== 'string' || !EMAIL_REGEX.test(email.trim())) {
+      res.status(400).json({ error: 'Please enter a valid email address.' });
+      return;
+    }
+
+    if (typeof password !== 'string' || password.length === 0) {
+      res.status(400).json({ error: 'Please enter your password.' });
+      return;
+    }
+
+    const user = await findUserByEmail(email);
+    if (!user || !user.passwordHash) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const valid = verifyPassword(password, user.passwordHash);
+    if (!valid) {
+      res.status(401).json({ error: 'Invalid email or password.' });
+      return;
+    }
+
+    const token = signToken(user);
+    res.status(200).json({ token, user: toPublicUser(user) });
+  } catch (err) {
+    console.error('[Auth Login Error]', err);
+    res.status(500).json({ error: 'Sign in failed. Please try again.' });
   }
-
-  if (typeof password !== 'string' || password.length === 0) {
-    res.status(400).json({ error: 'Please enter your password.' });
-    return;
-  }
-
-  const user = findUserByEmail(email);
-  if (!user || !user.passwordHash) {
-    res.status(401).json({ error: 'Invalid email or password.' });
-    return;
-  }
-
-  const valid = verifyPassword(password, user.passwordHash);
-  if (!valid) {
-    res.status(401).json({ error: 'Invalid email or password.' });
-    return;
-  }
-
-  const token = signToken(user);
-  res.status(200).json({ token, user: toPublicUser(user) });
 });
 
 // GET /api/auth/me — validate Bearer token and return current user
-authRouter.get('/me', (req: Request, res: Response) => {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Not authenticated.' });
-    return;
-  }
+authRouter.get('/me', async (req: Request, res: Response) => {
+  try {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Not authenticated.' });
+      return;
+    }
 
-  const token = authHeader.slice(7).trim();
-  const payload = verifyToken(token);
-  if (!payload) {
-    res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
-    return;
-  }
+    const token = authHeader.slice(7).trim();
+    const payload = verifyToken(token);
+    if (!payload) {
+      res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
+      return;
+    }
 
-  const user = findUserById(payload.sub);
-  if (!user) {
-    res.status(401).json({ error: 'Account no longer exists.' });
-    return;
-  }
+    const user = await findUserById(payload.sub);
+    if (!user) {
+      res.status(401).json({ error: 'Account no longer exists.' });
+      return;
+    }
 
-  res.status(200).json({ user: toPublicUser(user) });
+    res.status(200).json({ user: toPublicUser(user) });
+  } catch (err) {
+    console.error('[Auth Me Error]', err);
+    res.status(500).json({ error: 'Failed to verify session.' });
+  }
 });
 
 // POST /api/auth/logout
@@ -278,9 +293,9 @@ authRouter.get('/oauth/:provider/callback', async (req: Request, res: Response) 
       return;
     }
 
-    let user = findUserByEmail(profile.email);
+    let user = await findUserByEmail(profile.email);
     if (!user) {
-      user = createUser({
+      user = await createUser({
         name: profile.name,
         email: profile.email,
         passwordHash: null,

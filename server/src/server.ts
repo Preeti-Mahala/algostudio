@@ -5,11 +5,15 @@ import { healthRouter } from './routes/health.routes.js';
 import { algorithmsRouter } from './routes/algorithms.routes.js';
 import { benchmarkRouter } from './routes/benchmark.routes.js';
 import { authRouter } from './routes/auth.routes.js';
+import { connectDatabase } from './db.js';
 
 dotenv.config();
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+
+// Connect to MongoDB Atlas (falls back to local JSON store if MONGODB_URI is unset)
+void connectDatabase();
 
 // Middleware
 app.use(cors());

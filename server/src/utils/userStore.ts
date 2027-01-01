@@ -2,6 +2,8 @@ import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
 import { fileURLToPath } from 'url';
+import { isMongoConnected } from '../db.js';
+import { UserModel } from '../models/User.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -45,30 +47,56 @@ function writeUsers(users: StoredUser[]): void {
   fs.writeFileSync(USERS_FILE, JSON.stringify(users, null, 2), 'utf8');
 }
 
+function docToStoredUser(doc: {
+  id: string;
+  name: string;
+  email: string;
+  passwordHash: string | null;
+  avatar?: string;
+  provider: 'email' | 'google' | 'github';
+  createdAt: Date | string;
+}): StoredUser {
+  return {
+    id: doc.id,
+    name: doc.name,
+    email: doc.email,
+    passwordHash: doc.passwordHash ?? null,
+    avatar: doc.avatar,
+    provider: doc.provider,
+    createdAt: doc.createdAt instanceof Date ? doc.createdAt.toISOString() : String(doc.createdAt),
+  };
+}
+
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
 
-export function findUserByEmail(email: string): StoredUser | undefined {
+export async function findUserByEmail(email: string): Promise<StoredUser | undefined> {
   const normalized = normalizeEmail(email);
+  if (isMongoConnected()) {
+    const doc = await UserModel.findOne({ email: normalized }).lean();
+    return doc ? docToStoredUser(doc) : undefined;
+  }
   return readUsers().find((u) => u.email === normalized);
 }
 
-export function findUserById(id: string): StoredUser | undefined {
+export async function findUserById(id: string): Promise<StoredUser | undefined> {
+  if (isMongoConnected()) {
+    const doc = await UserModel.findOne({ id }).lean();
+    return doc ? docToStoredUser(doc) : undefined;
+  }
   return readUsers().find((u) => u.id === id);
 }
 
-export function createUser(input: {
+export async function createUser(input: {
   name: string;
   email: string;
   passwordHash: string | null;
   provider: 'email' | 'google' | 'github';
   avatar?: string;
-}): StoredUser {
-  const users = readUsers();
+}): Promise<StoredUser> {
   const normalizedEmail = normalizeEmail(input.email);
-
-  const user: StoredUser = {
+  const newUser: StoredUser = {
     id: `usr_${crypto.randomUUID()}`,
     name: input.name.trim(),
     email: normalizedEmail,
@@ -78,9 +106,18 @@ export function createUser(input: {
     createdAt: new Date().toISOString(),
   };
 
-  users.push(user);
+  if (isMongoConnected()) {
+    const doc = await UserModel.create({
+      ...newUser,
+      createdAt: new Date(newUser.createdAt),
+    });
+    return docToStoredUser(doc.toObject());
+  }
+
+  const users = readUsers();
+  users.push(newUser);
   writeUsers(users);
-  return user;
+  return newUser;
 }
 
 export function toPublicUser(user: StoredUser): PublicUser {
